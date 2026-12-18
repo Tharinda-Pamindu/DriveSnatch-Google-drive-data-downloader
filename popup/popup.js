@@ -11,9 +11,15 @@ document.addEventListener("DOMContentLoaded", () => {
     const reloadBtn         = $('reloadBtn');
     const downloadContainer = $('downloadContainer');
     const connectionsGroup  = $('connectionsGroup');
+    const toggleRow         = $('toggleRow');
+    const settings          = $('settings');
+    const clearBtn          = $('clearBtn');
+    const notDriveSub       = $('notDriveSub');
 
     let activeTabId = null;
-    const knownDownloads = {};
+    let onDrive = false;
+    const knownDownloads = {};   // id -> latest download state from the background
+    const captured = {};         // id -> captured video request on this tab
 
     const ACTIVE_STATES = new Set(["starting", "downloading", "saving"]);
 
@@ -25,7 +31,8 @@ document.addEventListener("DOMContentLoaded", () => {
         NETWORK_FAILED: "Network connection dropped",
         NETWORK_TIMEOUT: "Network timed out",
         FILE_NO_SPACE: "Disk is full",
-        FILE_ACCESS_DENIED: "Can't write to the download folder"
+        FILE_ACCESS_DENIED: "Can't write to the download folder",
+        INTERRUPTED: "Chrome stopped the download"
     };
 
     function describeError(code) {
@@ -41,16 +48,28 @@ document.addEventListener("DOMContentLoaded", () => {
         powerToggle.checked = isEnabled;
         toggleState.textContent = isEnabled ? "on" : "off";
         reloadBtn.classList.toggle('hidden', !isEnabled);
-        if (!isEnabled) downloadContainer.innerHTML = '';
+        if (!isEnabled) {
+            // Forget captured videos, but keep cards for downloads that exist.
+            for (const id of Object.keys(captured)) {
+                delete captured[id];
+                if (!knownDownloads[id]) document.getElementById(id)?.remove();
+            }
+        }
         updateGuide();
     }
 
     function updateGuide() {
         const hasItems = downloadContainer.children.length > 0;
         downloadContainer.classList.toggle('hidden', !hasItems);
-        guide.classList.toggle('hidden', hasItems);
+        guide.classList.toggle('hidden', hasItems || !onDrive);
         guideOff.classList.toggle('hidden', powerToggle.checked);
         guideOn.classList.toggle('hidden', !powerToggle.checked);
+        notDriveMessage.classList.toggle('compact', hasItems);
+        notDriveSub.textContent = hasItems
+            ? "Your downloads keep running in the background. Open a video on drive.google.com to capture another one."
+            : "Open the video on drive.google.com, then click Floopy again.";
+        const hasFinished = Object.values(knownDownloads).some(d => !ACTIVE_STATES.has(d.state));
+        clearBtn.classList.toggle('hidden', !hasFinished);
     }
 
     // ── Formatting ────────────────────────────────────────────────────────
@@ -97,14 +116,20 @@ document.addEventListener("DOMContentLoaded", () => {
         btn.innerHTML = mode === "cancel" ? CANCEL_ICON : mode === "retry" ? RETRY_ICON : DOWNLOAD_ICON;
     }
 
-    function addVideoItem(req) {
-        const videoIdMap = req.lastItagUrl.substring(req.lastItagUrl.length - 20).replace(/[^a-zA-Z0-9]/g, '');
-        const elemId = `vid-${videoIdMap}`;
-        if (document.getElementById(elemId)) return;
+    function videoId(req) {
+        return `vid-${req.lastItagUrl.substring(req.lastItagUrl.length - 20).replace(/[^a-zA-Z0-9]/g, '')}`;
+    }
 
-        const item = document.createElement("div");
+    // One card per video. A card exists for a video captured on this tab, for a
+    // download started from any tab, or both.
+    function ensureCard(id, titleText) {
+        let item = document.getElementById(id);
+        if (item) return item;
+
+        item = document.createElement("div");
         item.className = "video-item";
-        item.id = elemId;
+        item.id = id;
+        item.dataset.title = titleText;
         item.innerHTML = `
             <div class="video-row">
                 <span class="video-title"></span>
@@ -119,29 +144,36 @@ document.addEventListener("DOMContentLoaded", () => {
             </div>`;
 
         const title = item.querySelector(".video-title");
-        title.textContent = req.videoTitle;
-        title.title = req.videoTitle;
+        title.textContent = titleText;
+        title.title = titleText;
 
         const btn = item.querySelector(".action-btn");
-        setButton(btn, "download", req.videoTitle);
+        setButton(btn, "download", titleText);
         btn.addEventListener("click", () => {
             if (btn.dataset.mode === "cancel") {
-                chrome.runtime.sendMessage({ type: "cancelDownload", id: elemId });
+                chrome.runtime.sendMessage({ type: "cancelDownload", id });
                 return;
             }
-            chrome.runtime.sendMessage({
+            const req = captured[id];
+            // Without a captured request the background reuses the link it stored.
+            chrome.runtime.sendMessage(req ? {
                 type: "startDownload",
-                id: elemId,
+                id,
                 url: req.lastItagUrl,
+                title: req.videoTitle,
                 filename: toFileName(req.videoTitle)
-            });
+            } : { type: "startDownload", id });
         });
 
-        item.dataset.title = req.videoTitle;
         downloadContainer.appendChild(item);
         updateGuide();
+        return item;
+    }
 
-        if (knownDownloads[elemId]) renderDownload(knownDownloads[elemId]);
+    function addVideoItem(req) {
+        const id = videoId(req);
+        captured[id] = req;
+        ensureCard(id, req.videoTitle);
     }
 
     // Bar slot holds either a chunk map (canvas) or an indeterminate scan bar.
@@ -158,6 +190,10 @@ document.addEventListener("DOMContentLoaded", () => {
         return bar;
     }
 
+    // Sector map: each 8 MB piece is a small outlined square, like a sector on
+    // a floppy disk. Black = saved, pink = downloading now, white = waiting.
+    const SECTOR = { done: "#000000", active: "#ff6b9e", waiting: "#ffffff" };
+
     function drawChunkMap(canvas, chunks, fallbackFraction) {
         const dpr = window.devicePixelRatio || 1;
         const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -168,31 +204,61 @@ document.addEventListener("DOMContentLoaded", () => {
         const ctx = canvas.getContext("2d");
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, w, h);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = "#000000";
 
-        // No per-piece info: draw a plain filled bar.
+        const outlinedBar = (y, barH, fill) => {
+            ctx.fillStyle = SECTOR.waiting;
+            ctx.fillRect(1, y + 1, w - 2, barH - 2);
+            fill();
+            ctx.strokeRect(0.75, y + 0.75, w - 1.5, barH - 1.5);
+        };
+
+        // No per-piece info: one outlined bar filled to the fraction.
         if (!chunks) {
-            ctx.fillStyle = "#00fff7";
-            ctx.fillRect(0, 0, w * fallbackFraction, h);
+            outlinedBar(0, h, () => {
+                ctx.fillStyle = SECTOR.done;
+                ctx.fillRect(1, 1, (w - 2) * fallbackFraction, h - 2);
+            });
             return;
         }
 
-        // Wrap many pieces onto up to 3 rows so each one stays visible.
         const n = chunks.length;
-        const rows = Math.min(3, Math.max(1, Math.ceil(n / 48)));
+        const rows = Math.min(3, Math.max(1, Math.ceil(n / 40)));
         const cols = Math.ceil(n / rows);
-        const rowGap = 2;
-        const rowH = (h - rowGap * (rows - 1)) / rows;
-        const step = w / cols;
-        const gap = step >= 4 ? 1 : 0;
-        for (let i = 0; i < n; i++) {
+        const gap = 2;
+        const rowH = (h - gap * (rows - 1)) / rows;
+        const cellW = (w - gap * (cols - 1)) / cols;
+        const colorOf = (i) => {
             const s = chunks.charCodeAt(i) - 48;
-            ctx.fillStyle = s === 2 ? "#00fff7"
-                          : s === 1 ? "rgba(155, 48, 255, 0.9)"
-                          : "rgba(255, 255, 255, 0.07)";
-            const col = i % cols, row = Math.floor(i / cols);
-            const x = Math.floor(col * step);
-            const nx = Math.floor((col + 1) * step);
-            ctx.fillRect(x, Math.round(row * (rowH + rowGap)), Math.max(1, nx - x - gap), Math.round(rowH));
+            return s === 2 ? SECTOR.done : s === 1 ? SECTOR.active : SECTOR.waiting;
+        };
+
+        if (cellW >= 4) {
+            for (let i = 0; i < n; i++) {
+                const col = i % cols, row = Math.floor(i / cols);
+                const x = col * (cellW + gap), y = row * (rowH + gap);
+                ctx.fillStyle = colorOf(i);
+                ctx.fillRect(x, y, cellW, rowH);
+                ctx.strokeRect(x + 0.75, y + 0.75, cellW - 1.5, rowH - 1.5);
+            }
+            return;
+        }
+
+        // Too many pieces for outlined squares: one outlined strip per row.
+        for (let row = 0; row < rows; row++) {
+            const y = row * (rowH + gap);
+            outlinedBar(y, rowH, () => {
+                const step = (w - 2) / cols;
+                for (let col = 0; col < cols; col++) {
+                    const i = row * cols + col;
+                    if (i >= n) break;
+                    const c = colorOf(i);
+                    if (c === SECTOR.waiting) continue;
+                    ctx.fillStyle = c;
+                    ctx.fillRect(1 + Math.floor(col * step), y + 1, Math.ceil(step), rowH - 2);
+                }
+            });
         }
     }
 
@@ -208,8 +274,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
     function renderDownload(d) {
         knownDownloads[d.id] = d;
-        const item = document.getElementById(d.id);
-        if (!item) return;
+        const item = ensureCard(d.id, d.title || d.filename || "Video");
+        updateGuide();
 
         const title = item.dataset.title;
         const btn = item.querySelector(".action-btn");
@@ -217,6 +283,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const pctEl = item.querySelector(".progress-pct");
         const detail = item.querySelector(".progress-detail");
 
+        item.dataset.state = d.state;
         const active = ACTIVE_STATES.has(d.state);
         const mode = active ? "cancel" : d.state === "error" ? "retry" : "download";
         setButton(btn, mode, title);
@@ -317,44 +384,64 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // ── Init ──────────────────────────────────────────────────────────────
 
+    clearBtn.addEventListener('click', () => {
+        chrome.runtime.sendMessage({ type: "clearFinished" }, (response) => {
+            for (const id of (response && response.removed) || []) {
+                delete knownDownloads[id];
+                const item = document.getElementById(id);
+                if (!item) continue;
+                if (captured[id]) {
+                    // Still captured on this tab: keep it, ready to download again.
+                    item.classList.remove("is-active", "is-error");
+                    item.querySelector(".video-progress").classList.add("hidden");
+                    setButton(item.querySelector(".action-btn"), "download", item.dataset.title);
+                } else {
+                    item.remove();
+                }
+            }
+            updateGuide();
+        });
+    });
+
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         const tab = tabs[0];
-        if (!tab || !tab.url || !tab.url.startsWith('https://drive.google.com/')) {
-            mainHeader.classList.add('hidden');
-            mainContent.classList.add('hidden');
-            notDriveMessage.classList.remove('hidden');
-            return;
-        }
+        onDrive = !!(tab && tab.url && tab.url.startsWith('https://drive.google.com/'));
+        activeTabId = onDrive ? tab.id : null;
 
-        activeTabId = tab.id;
+        toggleRow.classList.toggle('hidden', !onDrive);
+        settings.classList.toggle('hidden', !onDrive);
+        notDriveMessage.classList.toggle('hidden', onDrive);
 
-        chrome.storage.local.get(['extensionEnabled'], (result) => {
-            const isEnabled = result.extensionEnabled || false;
-            updateUI(isEnabled);
-
-            if (isEnabled) {
-                chrome.runtime.sendMessage({ type: "getDownloads" }, (dlResponse) => {
-                    if (dlResponse && dlResponse.downloads) {
-                        Object.values(dlResponse.downloads).forEach(renderDownload);
-                    }
-                    chrome.runtime.sendMessage({ type: "getRequests" }, (response) => {
-                        if (!response || !response.requests) return;
-                        for (const requestId in response.requests) {
-                            const req = response.requests[requestId];
-                            if (req.tabId === activeTabId && req.lastItagUrl && req.videoTitle) {
-                                addVideoItem(req);
-                            }
-                        }
-                    });
-                });
+        // Downloads keep running whatever tab is active, so show them everywhere.
+        chrome.runtime.sendMessage({ type: "getDownloads" }, (dlResponse) => {
+            if (dlResponse && dlResponse.downloads) {
+                Object.values(dlResponse.downloads).forEach(renderDownload);
             }
+            updateGuide();
+            if (!onDrive) return;
+
+            chrome.storage.local.get(['extensionEnabled'], (result) => {
+                const isEnabled = result.extensionEnabled || false;
+                updateUI(isEnabled);
+                if (!isEnabled) return;
+
+                chrome.runtime.sendMessage({ type: "getRequests" }, (response) => {
+                    if (!response || !response.requests) return;
+                    for (const requestId in response.requests) {
+                        const req = response.requests[requestId];
+                        if (req.tabId === activeTabId && req.lastItagUrl && req.videoTitle) {
+                            addVideoItem(req);
+                        }
+                    }
+                });
+            });
         });
 
         powerToggle.addEventListener('change', handleStateChange);
         reloadBtn.addEventListener('click', () => activeTabId && chrome.tabs.reload(activeTabId));
 
         chrome.runtime.onMessage.addListener((message) => {
-            if (message.type === "video_detected" && message.request && message.request.tabId === activeTabId) {
+            if (message.type === "video_detected" && message.request && onDrive && message.request.tabId === activeTabId) {
                 addVideoItem(message.request);
             }
             if (message.type === "download_update" && message.download) {

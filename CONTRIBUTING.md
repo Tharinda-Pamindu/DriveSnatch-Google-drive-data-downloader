@@ -1,4 +1,4 @@
-# Contributing to DriveSnatch
+# Contributing to Floopy
 
 We love contributions! Follow these steps to submit changes:
 
@@ -6,7 +6,7 @@ We love contributions! Follow these steps to submit changes:
 1. **Fork the Repository** on GitHub.
 2. **Create a Feature Branch** (`git checkout -b feature/amazing-feature`).
 3. **Commit Your Changes** (`git commit -m 'Add some amazing feature'`).
-   - Ensure you keep the codebase lightweight and maintain the Cyberpunk aesthetic.
+   - Ensure you keep the codebase lightweight and maintain the neobrutalist look (thick black outlines, hard shadows, flat colors).
    - Test your changes locally by reloading the extension in Chrome.
 4. **Push to the Branch** (`git push origin feature/amazing-feature`).
 5. **Open a Pull Request** to the main repository.

@@ -6,10 +6,18 @@ const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MB per range request
 const MAX_RETRIES = 4;
 const REPORT_INTERVAL_MS = 250;
 
-const jobs = new Map(); // id -> { controller, cancelled, blobUrl }
+const jobs = new Map(); // id -> { controller, cancelled, blobUrl, meta }
 
-chrome.runtime.onMessage.addListener((msg) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.target !== "offscreen") return;
+
+    // Lets a restarted service worker find out which downloads are still running here.
+    if (msg.type === "status") {
+        sendResponse({
+            jobs: [...jobs.entries()].map(([id, job]) => ({ id, blobUrl: job.blobUrl, ...job.meta }))
+        });
+        return;
+    }
 
     if (msg.type === "start") {
         runJob(msg);
@@ -26,8 +34,11 @@ chrome.runtime.onMessage.addListener((msg) => {
     }
 });
 
+// Every report carries the job's details so the service worker can rebuild its
+// state if Chrome restarted it in the middle of a download.
 function report(id, data) {
-    chrome.runtime.sendMessage({ type: "dl_progress", id, ...data }).catch(() => {});
+    const meta = jobs.get(id)?.meta || {};
+    chrome.runtime.sendMessage({ type: "dl_progress", id, ...meta, ...data }).catch(() => {});
 }
 
 function sleep(ms, signal) {
@@ -87,17 +98,17 @@ async function fetchChunk(url, start, end, signal, onBytes) {
     }
 }
 
-async function runJob({ id, url, connections }) {
+async function runJob({ id, url, connections, filename, title }) {
     const controller = new AbortController();
-    const job = { controller, cancelled: false, blobUrl: null };
+    const job = { controller, cancelled: false, blobUrl: null, meta: { url, filename, title } };
     jobs.set(id, job);
     const { signal } = controller;
 
     try {
         const total = await probe(url, signal);
         if (!total) {
-            jobs.delete(id);
             report(id, { state: "unsupported" });
+            jobs.delete(id);
             return;
         }
 
@@ -155,10 +166,10 @@ async function runJob({ id, url, connections }) {
         job.blobUrl = URL.createObjectURL(blob);
         report(id, { state: "assembled", loaded: total, total, speed, blobUrl: job.blobUrl });
     } catch (err) {
-        jobs.delete(id);
         report(id, {
             state: job.cancelled ? "cancelled" : "error",
             error: String(err && err.message ? err.message : err)
         });
+        jobs.delete(id);
     }
 }

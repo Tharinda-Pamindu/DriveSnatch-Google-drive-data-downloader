@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "DriveSnatch",
+  "name": "Floopy",
   "version": "1.0",
-  "description": "Download view-only PDFs and videos from Google Drive.",
+  "description": "Floopy: download view-only videos from Google Drive, fast.",
   "icons": {
     "16": "icon.png",
     "32": "icon.png",

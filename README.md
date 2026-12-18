@@ -1,10 +1,10 @@
-# DriveSnatch
+# Floopy
 
-DriveSnatch is a clean, Cyberpunk-themed Google Chrome extension designed to download view-restricted / view-only video streams from Google Drive. It monitors network requests using the Chrome Debugger API to capture progressive transcode stream links and allows users to download them instantly.
+Floopy is a clean, neobrutalist Google Chrome extension designed to download view-restricted / view-only video streams from Google Drive. It monitors network requests using the Chrome Debugger API to capture progressive transcode stream links and allows users to download them instantly.
 
 ## 🚀 Features
 - **Stream Interception:** Automatically attaches the Chrome Debugger to active Google Drive tabs when enabled.
-- **Neon Cyberpunk UI:** Built with sleek HSL tailored neon colors, responsive CSS layouts, and micro-animations.
+- **Neobrutalist UI:** Thick black outlines, hard offset shadows and flat floppy-disk colors. Downloads show as a sector map that fills in piece by piece.
 - **Fast Downloading:** Videos download in parallel 8 MB pieces over several connections (1–16, set in the popup), with a live progress bar, speed and cancel. If the server doesn't allow this, the extension falls back to a normal Chrome download.
 - **Clean Structure:** No bloated frameworks, built entirely on vanilla JS and CSS.
 
@@ -16,7 +16,7 @@ DriveSnatch is a clean, Cyberpunk-themed Google Chrome extension designed to dow
 
 ## 📖 Usage
 1. Open a restricted video on `drive.google.com`.
-2. Open the **DriveSnatch** extension popup.
-3. Toggle the **INTERCEPT** switch to `ON`.
-4. Reload the page (you can click the refresh button inside the popup).
-5. Play the video. The extension will capture the stream and present a download option in the list.
+2. Open the **Floopy** extension popup.
+3. Turn **Capture** on. The Drive tab reloads once.
+4. Play the video. It shows up in the popup with a download button.
+5. Downloads keep running if you switch tabs or close the popup. Progress also shows on the toolbar icon.
