@@ -9,7 +9,7 @@ Floopy is a clean, neobrutalist Google Chrome extension designed to download vie
 - **Multiple Downloads:** Download several videos with one click (**Download all**). Extra videos wait in a queue and start automatically; choose how many run at once (1–4) in the popup.
 - **Clean Structure:** No bloated frameworks, built entirely on vanilla JS and CSS.
 
-## 🛠️ Installation
+## 🛠️ Installation 
 1. Clone or download this repository to your local system.
 2. Open Google Chrome and navigate to `chrome://extensions/`.
 3. Enable **Developer mode** using the toggle switch in the top-right corner.
