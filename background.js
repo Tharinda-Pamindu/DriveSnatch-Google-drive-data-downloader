@@ -37,6 +37,199 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === "getRequests") {
         sendResponse({ requests: capturedRequests });
     }
+
+    if (message.type === "startDownload") {
+        startDownload(message).then(() => sendResponse({ success: true }));
+        return true;
+    }
+
+    if (message.type === "cancelDownload") {
+        cancelDownload(message.id);
+        sendResponse({ success: true });
+    }
+
+    if (message.type === "showDownload") {
+        const d = downloads[message.id];
+        if (d && d.chromeId !== null) chrome.downloads.show(d.chromeId);
+        sendResponse({ success: true });
+    }
+
+    if (message.type === "getDownloads") {
+        sendResponse({ downloads: publicDownloads() });
+    }
+
+    if (message.type === "dl_progress") {
+        handleOffscreenProgress(message);
+    }
+});
+
+// ── Parallel download manager ──────────────────────────────────────────────
+
+const OFFSCREEN_URL = "offscreen/offscreen.html";
+const DEFAULT_CONNECTIONS = 6;
+const ACTIVE_STATES = new Set(["starting", "downloading", "saving"]);
+// id -> { id, url, filename, state, mode, loaded, total, speed, chunks, error, chromeId }
+// mode: "parallel" (offscreen pieces) or "single" (plain Chrome download fallback)
+const downloads = {};
+let creatingOffscreen = null;
+
+function publicDownloads() {
+    const out = {};
+    for (const id in downloads) {
+        const { url, chromeId, ...rest } = downloads[id];
+        out[id] = rest;
+    }
+    return out;
+}
+
+function broadcastDownload(id) {
+    const { url, chromeId, ...rest } = downloads[id];
+    chrome.runtime.sendMessage({ type: "download_update", download: rest }).catch(() => {});
+}
+
+function updateDownload(id, patch) {
+    if (!downloads[id]) return;
+    Object.assign(downloads[id], patch);
+    broadcastDownload(id);
+}
+
+async function ensureOffscreen() {
+    const contexts = await chrome.runtime.getContexts({
+        contextTypes: ["OFFSCREEN_DOCUMENT"],
+        documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)]
+    });
+    if (contexts.length > 0) return;
+    if (!creatingOffscreen) {
+        creatingOffscreen = chrome.offscreen.createDocument({
+            url: OFFSCREEN_URL,
+            reasons: ["BLOBS"],
+            justification: "Download videos in parallel chunks and join them into one file."
+        }).finally(() => { creatingOffscreen = null; });
+    }
+    await creatingOffscreen;
+}
+
+async function closeOffscreenIfIdle() {
+    const busy = Object.values(downloads).some(d => ACTIVE_STATES.has(d.state));
+    if (busy) return;
+    try { await chrome.offscreen.closeDocument(); } catch (e) {}
+}
+
+async function startDownload({ id, url, filename }) {
+    if (downloads[id] && ACTIVE_STATES.has(downloads[id].state)) return;
+
+    const { connections } = await chrome.storage.local.get(["connections"]);
+    downloads[id] = {
+        id, url, filename,
+        state: "starting", mode: "parallel",
+        loaded: 0, total: 0, speed: 0, chunks: "", error: null, chromeId: null
+    };
+    broadcastDownload(id);
+
+    try {
+        await ensureOffscreen();
+        await chrome.runtime.sendMessage({
+            target: "offscreen",
+            type: "start",
+            id, url,
+            connections: Number(connections) || DEFAULT_CONNECTIONS
+        });
+    } catch (e) {
+        // Offscreen document unavailable: use Chrome's normal single-connection download.
+        fallbackDownload(id);
+    }
+}
+
+function cancelDownload(id) {
+    const d = downloads[id];
+    if (!d) return;
+    if (d.state === "saving" && d.chromeId !== null) {
+        chrome.downloads.cancel(d.chromeId);
+        return;
+    }
+    chrome.runtime.sendMessage({ target: "offscreen", type: "cancel", id }).catch(() => {});
+}
+
+function fallbackDownload(id) {
+    const d = downloads[id];
+    updateDownload(id, { state: "saving", mode: "single", chunks: "", speed: 0 });
+    chrome.downloads.download({ url: d.url, filename: d.filename }, (chromeId) => {
+        if (chrome.runtime.lastError || chromeId === undefined) {
+            updateDownload(id, { state: "error", error: chrome.runtime.lastError?.message || "Download failed" });
+        } else {
+            d.chromeId = chromeId;
+        }
+        closeOffscreenIfIdle();
+    });
+}
+
+function handleOffscreenProgress(msg) {
+    const id = msg.id;
+    const d = downloads[id];
+    if (!d) return;
+
+    switch (msg.state) {
+        case "downloading":
+            updateDownload(id, {
+                state: "downloading", loaded: msg.loaded, total: msg.total,
+                speed: msg.speed, chunks: msg.chunks || d.chunks
+            });
+            break;
+
+        case "assembled":
+            updateDownload(id, {
+                state: "saving", loaded: msg.total, total: msg.total,
+                speed: 0, chunks: d.chunks.replace(/[01]/g, "2")
+            });
+            chrome.downloads.download({ url: msg.blobUrl, filename: d.filename }, (chromeId) => {
+                if (chrome.runtime.lastError || chromeId === undefined) {
+                    updateDownload(id, { state: "error", error: chrome.runtime.lastError?.message || "Save failed" });
+                    revokeBlob(id);
+                } else {
+                    d.chromeId = chromeId;
+                }
+            });
+            break;
+
+        case "unsupported":
+            // Server ignored the Range header or rejected the request: download normally.
+            fallbackDownload(id);
+            break;
+
+        case "cancelled":
+            updateDownload(id, { state: "cancelled", speed: 0 });
+            closeOffscreenIfIdle();
+            break;
+
+        case "error":
+            updateDownload(id, { state: "error", error: msg.error, speed: 0 });
+            closeOffscreenIfIdle();
+            break;
+    }
+}
+
+function revokeBlob(id) {
+    chrome.runtime.sendMessage({ target: "offscreen", type: "revoke", id })
+        .catch(() => {})
+        .finally(closeOffscreenIfIdle);
+}
+
+chrome.downloads.onChanged.addListener((delta) => {
+    if (!delta.state) return;
+    const id = Object.keys(downloads).find(key => downloads[key].chromeId === delta.id);
+    if (!id) return;
+
+    if (delta.state.current === "complete") {
+        chrome.downloads.search({ id: delta.id }, (items) => {
+            const size = items && items[0] ? items[0].fileSize : 0;
+            updateDownload(id, { state: "done", speed: 0, total: size || downloads[id].total });
+        });
+        revokeBlob(id);
+    } else if (delta.state.current === "interrupted") {
+        const cancelled = delta.error && delta.error.current === "USER_CANCELED";
+        updateDownload(id, { state: cancelled ? "cancelled" : "error", error: delta.error?.current || null, speed: 0 });
+        revokeBlob(id);
+    }
 });
 
 function cleanupTabResources(tabId) {

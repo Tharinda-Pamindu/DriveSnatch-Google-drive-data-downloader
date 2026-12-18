@@ -5,7 +5,7 @@ DriveSnatch is a clean, Cyberpunk-themed Google Chrome extension designed to dow
 ## 🚀 Features
 - **Stream Interception:** Automatically attaches the Chrome Debugger to active Google Drive tabs when enabled.
 - **Neon Cyberpunk UI:** Built with sleek HSL tailored neon colors, responsive CSS layouts, and micro-animations.
-- **Fast Downloading:** Extract original stream links and queue downloads immediately.
+- **Fast Downloading:** Videos download in parallel 8 MB pieces over several connections (1–16, set in the popup), with a live progress bar, speed and cancel. If the server doesn't allow this, the extension falls back to a normal Chrome download.
 - **Clean Structure:** No bloated frameworks, built entirely on vanilla JS and CSS.
 
 ## 🛠️ Installation

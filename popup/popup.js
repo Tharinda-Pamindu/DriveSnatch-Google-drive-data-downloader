@@ -1,37 +1,85 @@
 document.addEventListener("DOMContentLoaded", () => {
-    const mainHeader        = document.getElementById('mainHeader');
-    const notDriveMessage   = document.getElementById('notDriveMessage');
-    const mainContent       = document.getElementById('mainContent');
-    const statusMessage     = document.getElementById('statusMessage');
-    const statusText        = document.getElementById('statusText');
-    const powerToggle       = document.getElementById('powerToggle');
-    const reloadBtn         = document.getElementById('reloadBtn');
-    const downloadContainer = document.getElementById('downloadContainer');
+    const $ = (id) => document.getElementById(id);
+    const mainHeader        = $('mainHeader');
+    const notDriveMessage   = $('notDriveMessage');
+    const mainContent       = $('mainContent');
+    const guide             = $('guide');
+    const guideOff          = $('guideOff');
+    const guideOn           = $('guideOn');
+    const powerToggle       = $('powerToggle');
+    const toggleState       = $('toggleState');
+    const reloadBtn         = $('reloadBtn');
+    const downloadContainer = $('downloadContainer');
+    const connectionsGroup  = $('connectionsGroup');
 
     let activeTabId = null;
+    const knownDownloads = {};
+
+    const ACTIVE_STATES = new Set(["starting", "downloading", "saving"]);
+
+    const DOWNLOAD_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`;
+    const RETRY_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>`;
+    const CANCEL_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`;
+
+    const ERROR_TEXT = {
+        NETWORK_FAILED: "Network connection dropped",
+        NETWORK_TIMEOUT: "Network timed out",
+        FILE_NO_SPACE: "Disk is full",
+        FILE_ACCESS_DENIED: "Can't write to the download folder"
+    };
+
+    function describeError(code) {
+        if (/^HTTP 40[13]/.test(code || "") || code === "SERVER_FORBIDDEN" || code === "SERVER_UNAUTHORIZED") {
+            return ["The video link has expired", "Reload the Drive tab, then retry"];
+        }
+        return [ERROR_TEXT[code] || "Download stopped", "Retry to start again"];
+    }
+
+    // ── Header / empty state ──────────────────────────────────────────────
 
     function updateUI(isEnabled) {
         powerToggle.checked = isEnabled;
-        if (isEnabled) {
-            reloadBtn.classList.remove('hidden');
-            if (downloadContainer.children.length === 0) {
-                setStatus(true, "Awaiting capture...");
-            }
-        } else {
-            reloadBtn.classList.add('hidden');
-            downloadContainer.innerHTML = '';
-            downloadContainer.classList.add('hidden');
-            setStatus(true, "Extension disabled.");
-        }
+        toggleState.textContent = isEnabled ? "on" : "off";
+        reloadBtn.classList.toggle('hidden', !isEnabled);
+        if (!isEnabled) downloadContainer.innerHTML = '';
+        updateGuide();
     }
 
-    function setStatus(show, text = "") {
-        if (show) {
-            statusMessage.classList.remove('hidden');
-            statusText.textContent = text;
-        } else {
-            statusMessage.classList.add('hidden');
-        }
+    function updateGuide() {
+        const hasItems = downloadContainer.children.length > 0;
+        downloadContainer.classList.toggle('hidden', !hasItems);
+        guide.classList.toggle('hidden', hasItems);
+        guideOff.classList.toggle('hidden', powerToggle.checked);
+        guideOn.classList.toggle('hidden', !powerToggle.checked);
+    }
+
+    // ── Formatting ────────────────────────────────────────────────────────
+
+    function formatBytes(n) {
+        if (!n) return "0 MB";
+        if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + " GB";
+        return (n / 1024 ** 2).toFixed(n >= 100 * 1024 ** 2 ? 0 : 1) + " MB";
+    }
+
+    function formatEta(seconds) {
+        if (!isFinite(seconds) || seconds <= 0) return "";
+        if (seconds < 60) return `${Math.ceil(seconds)}s left`;
+        const m = Math.floor(seconds / 60);
+        if (m < 60) return `${m}m ${Math.round(seconds % 60)}s left`;
+        return `${Math.floor(m / 60)}h ${m % 60}m left`;
+    }
+
+    // ── Video items ───────────────────────────────────────────────────────
+
+    function setButton(btn, mode, title) {
+        btn.dataset.mode = mode;
+        btn.classList.toggle("cancel", mode === "cancel");
+        const label = mode === "cancel" ? `Cancel download of ${title}`
+                    : mode === "retry"  ? `Download ${title} again`
+                    : `Download ${title}`;
+        btn.title = label;
+        btn.setAttribute("aria-label", label);
+        btn.innerHTML = mode === "cancel" ? CANCEL_ICON : mode === "retry" ? RETRY_ICON : DOWNLOAD_ICON;
     }
 
     function addVideoItem(req) {
@@ -40,32 +88,204 @@ document.addEventListener("DOMContentLoaded", () => {
         if (document.getElementById(elemId)) return;
 
         const item = document.createElement("div");
-        item.classList.add("video-item");
+        item.className = "video-item";
         item.id = elemId;
+        item.innerHTML = `
+            <div class="video-row">
+                <span class="video-title"></span>
+                <button class="icon-btn action-btn"></button>
+            </div>
+            <div class="video-progress hidden">
+                <div class="bar-slot"></div>
+                <div class="progress-meta">
+                    <span class="progress-pct"></span>
+                    <span class="progress-detail"></span>
+                </div>
+            </div>`;
 
-        const titleSpan = document.createElement("span");
-        titleSpan.classList.add("video-title");
-        titleSpan.textContent = req.videoTitle;
-        titleSpan.title = req.videoTitle;
+        const title = item.querySelector(".video-title");
+        title.textContent = req.videoTitle;
+        title.title = req.videoTitle;
 
-        const btn = document.createElement("button");
-        btn.classList.add("download-btn");
-        btn.title = "Download Video";
-        btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`;
-
+        const btn = item.querySelector(".action-btn");
+        setButton(btn, "download", req.videoTitle);
         btn.addEventListener("click", () => {
+            if (btn.dataset.mode === "cancel") {
+                chrome.runtime.sendMessage({ type: "cancelDownload", id: elemId });
+                return;
+            }
             const safeName = req.videoTitle.replace(/[^a-z0-9]/gi, '_').toLowerCase();
-            chrome.downloads.download({ url: req.lastItagUrl, filename: `${safeName}.mp4` }, () => {
-                if (chrome.runtime.lastError) setStatus(true, "Download failed.");
+            chrome.runtime.sendMessage({
+                type: "startDownload",
+                id: elemId,
+                url: req.lastItagUrl,
+                filename: `${safeName}.mp4`
             });
         });
 
-        item.appendChild(titleSpan);
-        item.appendChild(btn);
+        item.dataset.title = req.videoTitle;
         downloadContainer.appendChild(item);
-        downloadContainer.classList.remove('hidden');
-        setStatus(false);
+        updateGuide();
+
+        if (knownDownloads[elemId]) renderDownload(knownDownloads[elemId]);
     }
+
+    // Bar slot holds either a chunk map (canvas) or an indeterminate scan bar.
+    function useBar(item, kind) {
+        const slot = item.querySelector(".bar-slot");
+        let bar = slot.firstElementChild;
+        if (bar && bar.dataset.kind === kind) return bar;
+        slot.innerHTML = "";
+        bar = document.createElement(kind === "chunks" ? "canvas" : "div");
+        bar.dataset.kind = kind;
+        bar.className = kind === "chunks" ? "chunk-map" : "scan-bar";
+        bar.setAttribute("role", "progressbar");
+        slot.appendChild(bar);
+        return bar;
+    }
+
+    function drawChunkMap(canvas, chunks, fallbackFraction) {
+        const dpr = window.devicePixelRatio || 1;
+        const w = canvas.clientWidth, h = canvas.clientHeight;
+        if (canvas.width !== Math.round(w * dpr)) {
+            canvas.width = Math.round(w * dpr);
+            canvas.height = Math.round(h * dpr);
+        }
+        const ctx = canvas.getContext("2d");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+
+        // No per-piece info: draw a plain filled bar.
+        if (!chunks) {
+            ctx.fillStyle = "#00fff7";
+            ctx.fillRect(0, 0, w * fallbackFraction, h);
+            return;
+        }
+
+        // Wrap many pieces onto up to 3 rows so each one stays visible.
+        const n = chunks.length;
+        const rows = Math.min(3, Math.max(1, Math.ceil(n / 48)));
+        const cols = Math.ceil(n / rows);
+        const rowGap = 2;
+        const rowH = (h - rowGap * (rows - 1)) / rows;
+        const step = w / cols;
+        const gap = step >= 4 ? 1 : 0;
+        for (let i = 0; i < n; i++) {
+            const s = chunks.charCodeAt(i) - 48;
+            ctx.fillStyle = s === 2 ? "#00fff7"
+                          : s === 1 ? "rgba(155, 48, 255, 0.9)"
+                          : "rgba(255, 255, 255, 0.07)";
+            const col = i % cols, row = Math.floor(i / cols);
+            const x = Math.floor(col * step);
+            const nx = Math.floor((col + 1) * step);
+            ctx.fillRect(x, Math.round(row * (rowH + rowGap)), Math.max(1, nx - x - gap), Math.round(rowH));
+        }
+    }
+
+    function setDetail(el, lines) {
+        el.innerHTML = "";
+        lines.filter(Boolean).forEach(line => {
+            const span = document.createElement("span");
+            if (line instanceof Node) span.appendChild(line);
+            else span.textContent = line;
+            el.appendChild(span);
+        });
+    }
+
+    function renderDownload(d) {
+        knownDownloads[d.id] = d;
+        const item = document.getElementById(d.id);
+        if (!item) return;
+
+        const title = item.dataset.title;
+        const btn = item.querySelector(".action-btn");
+        const progress = item.querySelector(".video-progress");
+        const pctEl = item.querySelector(".progress-pct");
+        const detail = item.querySelector(".progress-detail");
+
+        const active = ACTIVE_STATES.has(d.state);
+        const mode = active ? "cancel" : d.state === "error" ? "retry" : "download";
+        setButton(btn, mode, title);
+        item.classList.toggle("is-active", active);
+        item.classList.toggle("is-error", d.state === "error");
+        progress.classList.remove("hidden");
+        pctEl.classList.remove("small");
+
+        const fraction = d.total ? d.loaded / d.total : 0;
+        const pct = Math.floor(fraction * 100);
+
+        switch (d.state) {
+            case "starting": {
+                useBar(item, "scan").setAttribute("aria-label", "Connecting");
+                pctEl.textContent = "Connecting";
+                pctEl.classList.add("small");
+                setDetail(detail, ["Checking the video size"]);
+                break;
+            }
+            case "downloading": {
+                const bar = useBar(item, "chunks");
+                bar.setAttribute("aria-valuenow", pct);
+                bar.setAttribute("aria-valuemin", 0);
+                bar.setAttribute("aria-valuemax", 100);
+                drawChunkMap(bar, d.chunks, fraction);
+                pctEl.textContent = `${pct}%`;
+                const eta = d.speed > 0 ? formatEta((d.total - d.loaded) / d.speed) : "";
+                setDetail(detail, [
+                    `${formatBytes(d.loaded)} of ${formatBytes(d.total)}`,
+                    d.speed > 0 ? `${formatBytes(d.speed)}/s${eta ? `, ${eta}` : ""}` : "Starting connections"
+                ]);
+                break;
+            }
+            case "saving": {
+                if (d.mode === "single") {
+                    useBar(item, "scan").setAttribute("aria-label", "Downloading in Chrome");
+                    pctEl.textContent = "In Chrome";
+                    pctEl.classList.add("small");
+                    setDetail(detail, ["Google blocked parallel download,", "so Chrome is downloading it normally"]);
+                } else {
+                    drawChunkMap(useBar(item, "chunks"), d.chunks, 1);
+                    pctEl.textContent = "100%";
+                    setDetail(detail, [`Saving ${formatBytes(d.total)} to disk`]);
+                }
+                break;
+            }
+            case "done": {
+                drawChunkMap(useBar(item, "chunks"), d.mode === "parallel" ? d.chunks : "", 1);
+                pctEl.textContent = "Saved";
+                pctEl.classList.add("small");
+                const show = document.createElement("button");
+                show.className = "link-btn";
+                show.textContent = "Show in folder";
+                show.addEventListener("click", () => chrome.runtime.sendMessage({ type: "showDownload", id: d.id }));
+                setDetail(detail, [d.total ? formatBytes(d.total) : "", show]);
+                break;
+            }
+            case "cancelled": {
+                progress.classList.add("hidden");
+                break;
+            }
+            case "error": {
+                drawChunkMap(useBar(item, "chunks"), d.chunks, fraction);
+                pctEl.textContent = "Failed";
+                pctEl.classList.add("small");
+                setDetail(detail, describeError(d.error));
+                break;
+            }
+        }
+    }
+
+    // ── Connections setting ───────────────────────────────────────────────
+
+    chrome.storage.local.get(['connections'], (result) => {
+        const value = String(result.connections || 6);
+        const radio = connectionsGroup.querySelector(`input[value="${value}"]`);
+        if (radio) radio.checked = true;
+    });
+    connectionsGroup.addEventListener('change', (e) => {
+        chrome.storage.local.set({ connections: Number(e.target.value) });
+    });
+
+    // ── Toggle ────────────────────────────────────────────────────────────
 
     function handleStateChange(e) {
         const newState = e.target.checked;
@@ -80,6 +300,8 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         });
     }
+
+    // ── Init ──────────────────────────────────────────────────────────────
 
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         const tab = tabs[0];
@@ -97,18 +319,19 @@ document.addEventListener("DOMContentLoaded", () => {
             updateUI(isEnabled);
 
             if (isEnabled) {
-                chrome.runtime.sendMessage({ type: "getRequests" }, (response) => {
-                    if (response && response.requests) {
-                        let count = 0;
+                chrome.runtime.sendMessage({ type: "getDownloads" }, (dlResponse) => {
+                    if (dlResponse && dlResponse.downloads) {
+                        Object.values(dlResponse.downloads).forEach(renderDownload);
+                    }
+                    chrome.runtime.sendMessage({ type: "getRequests" }, (response) => {
+                        if (!response || !response.requests) return;
                         for (const requestId in response.requests) {
                             const req = response.requests[requestId];
                             if (req.tabId === activeTabId && req.lastItagUrl && req.videoTitle) {
                                 addVideoItem(req);
-                                count++;
                             }
                         }
-                        if (count === 0) setStatus(true, "Play a video to capture...");
-                    }
+                    });
                 });
             }
         });
@@ -119,6 +342,9 @@ document.addEventListener("DOMContentLoaded", () => {
         chrome.runtime.onMessage.addListener((message) => {
             if (message.type === "video_detected" && message.request && message.request.tabId === activeTabId) {
                 addVideoItem(message.request);
+            }
+            if (message.type === "download_update" && message.download) {
+                renderDownload(message.download);
             }
         });
     });
