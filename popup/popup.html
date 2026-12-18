@@ -57,23 +57,39 @@
       </div>
     </section>
 
-    <div class="item-list hidden" id="downloadContainer" aria-live="polite"></div>
+    <div class="list-head hidden" id="listHead">
+      <span class="summary" id="summary" aria-live="polite"></span>
+      <button class="text-btn hidden" id="downloadAllBtn">Download all</button>
+    </div>
+
+    <div class="item-list hidden" id="downloadContainer"></div>
     <div class="list-actions">
       <button class="link-btn clear-btn hidden" id="clearBtn">Clear finished</button>
     </div>
 
-    <fieldset class="settings" id="settings">
-      <legend class="settings-label">Parallel connections</legend>
-      <div class="segmented" id="connectionsGroup">
-        <label><input type="radio" name="connections" value="1"><span>1</span></label>
-        <label><input type="radio" name="connections" value="2"><span>2</span></label>
-        <label><input type="radio" name="connections" value="4"><span>4</span></label>
-        <label><input type="radio" name="connections" value="6"><span>6</span></label>
-        <label><input type="radio" name="connections" value="8"><span>8</span></label>
-        <label><input type="radio" name="connections" value="12"><span>12</span></label>
-        <label><input type="radio" name="connections" value="16"><span>16</span></label>
-      </div>
-    </fieldset>
+    <div class="settings" id="settings">
+      <fieldset class="setting">
+        <legend class="settings-label">Downloads at once</legend>
+        <div class="segmented" id="parallelGroup">
+          <label><input type="radio" name="maxParallel" value="1"><span>1</span></label>
+          <label><input type="radio" name="maxParallel" value="2"><span>2</span></label>
+          <label><input type="radio" name="maxParallel" value="3"><span>3</span></label>
+          <label><input type="radio" name="maxParallel" value="4"><span>4</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="setting">
+        <legend class="settings-label" title="Parallel connections used by each download">Connections each</legend>
+        <div class="segmented" id="connectionsGroup">
+          <label><input type="radio" name="connections" value="1"><span>1</span></label>
+          <label><input type="radio" name="connections" value="2"><span>2</span></label>
+          <label><input type="radio" name="connections" value="4"><span>4</span></label>
+          <label><input type="radio" name="connections" value="6"><span>6</span></label>
+          <label><input type="radio" name="connections" value="8"><span>8</span></label>
+          <label><input type="radio" name="connections" value="12"><span>12</span></label>
+          <label><input type="radio" name="connections" value="16"><span>16</span></label>
+        </div>
+      </fieldset>
+    </div>
   </main>
 
   <script src="popup.js"></script>

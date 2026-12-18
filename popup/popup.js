@@ -15,13 +15,18 @@ document.addEventListener("DOMContentLoaded", () => {
     const settings          = $('settings');
     const clearBtn          = $('clearBtn');
     const notDriveSub       = $('notDriveSub');
+    const listHead          = $('listHead');
+    const summary           = $('summary');
+    const downloadAllBtn    = $('downloadAllBtn');
+    const parallelGroup     = $('parallelGroup');
 
     let activeTabId = null;
     let onDrive = false;
     const knownDownloads = {};   // id -> latest download state from the background
     const captured = {};         // id -> captured video request on this tab
 
-    const ACTIVE_STATES = new Set(["starting", "downloading", "saving"]);
+    const RUNNING_STATES = new Set(["starting", "downloading", "saving"]);
+    const ACTIVE_STATES = new Set(["queued", ...RUNNING_STATES]);
 
     const DOWNLOAD_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`;
     const RETRY_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>`;
@@ -70,6 +75,35 @@ document.addEventListener("DOMContentLoaded", () => {
             : "Open the video on drive.google.com, then click Floopy again.";
         const hasFinished = Object.values(knownDownloads).some(d => !ACTIVE_STATES.has(d.state));
         clearBtn.classList.toggle('hidden', !hasFinished);
+        updateListHead();
+    }
+
+    // Captured videos on this tab that aren't downloading, waiting or saved yet.
+    function downloadableIds() {
+        return Object.keys(captured).filter(id => {
+            const d = knownDownloads[id];
+            return !d || (!ACTIVE_STATES.has(d.state) && d.state !== "done");
+        });
+    }
+
+    function updateListHead() {
+        const all = Object.values(knownDownloads);
+        const running = all.filter(d => RUNNING_STATES.has(d.state)).length;
+        const waiting = all.filter(d => d.state === "queued").length;
+        const found = Object.keys(captured).length;
+
+        let text = "";
+        if (running || waiting) {
+            text = [running && `${running} downloading`, waiting && `${waiting} waiting`].filter(Boolean).join(", ");
+        } else if (found > 1) {
+            text = `${found} videos found`;
+        }
+        summary.textContent = text;
+
+        const ready = downloadableIds().length;
+        downloadAllBtn.textContent = `Download all (${ready})`;
+        downloadAllBtn.classList.toggle('hidden', ready < 2);
+        listHead.classList.toggle('hidden', !text && ready < 2);
     }
 
     // ── Formatting ────────────────────────────────────────────────────────
@@ -296,6 +330,18 @@ document.addEventListener("DOMContentLoaded", () => {
         const pct = Math.floor(fraction * 100);
 
         switch (d.state) {
+            case "queued": {
+                drawChunkMap(useBar(item, "chunks"), "", 0);
+                pctEl.textContent = "Queued";
+                pctEl.classList.add("small");
+                const ahead = Object.values(knownDownloads)
+                    .filter(o => o.state === "queued" && o.queuedAt < d.queuedAt).length;
+                setDetail(detail, [
+                    "Starts when a download slot is free",
+                    ahead ? `${ahead} ahead in the queue` : "Next in the queue"
+                ]);
+                break;
+            }
             case "starting": {
                 useBar(item, "scan").setAttribute("aria-label", "Connecting");
                 pctEl.textContent = "Connecting";
@@ -357,13 +403,29 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // ── Connections setting ───────────────────────────────────────────────
 
-    chrome.storage.local.get(['connections'], (result) => {
-        const value = String(result.connections || 6);
-        const radio = connectionsGroup.querySelector(`input[value="${value}"]`);
-        if (radio) radio.checked = true;
-    });
-    connectionsGroup.addEventListener('change', (e) => {
-        chrome.storage.local.set({ connections: Number(e.target.value) });
+    function bindSetting(group, key, fallback) {
+        chrome.storage.local.get([key], (result) => {
+            const radio = group.querySelector(`input[value="${result[key] || fallback}"]`);
+            if (radio) radio.checked = true;
+        });
+        group.addEventListener('change', (e) => {
+            chrome.storage.local.set({ [key]: Number(e.target.value) });
+        });
+    }
+    bindSetting(connectionsGroup, "connections", 6);
+    bindSetting(parallelGroup, "maxParallel", 2);
+
+    downloadAllBtn.addEventListener('click', () => {
+        const items = downloadableIds().map(id => {
+            const req = captured[id];
+            return {
+                id,
+                url: req.lastItagUrl,
+                title: req.videoTitle,
+                filename: toFileName(req.videoTitle)
+            };
+        });
+        if (items.length) chrome.runtime.sendMessage({ type: "startMany", items });
     });
 
     // ── Toggle ────────────────────────────────────────────────────────────
@@ -446,6 +508,12 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             if (message.type === "download_update" && message.download) {
                 renderDownload(message.download);
+                // Queue positions shift when a download starts or leaves the queue.
+                if (message.download.state !== "downloading") {
+                    Object.values(knownDownloads)
+                        .filter(o => o.state === "queued" && o.id !== message.download.id)
+                        .forEach(renderDownload);
+                }
             }
         });
     });

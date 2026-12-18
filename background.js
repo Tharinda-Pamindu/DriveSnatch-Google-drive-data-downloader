@@ -43,6 +43,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return true;
     }
 
+    if (message.type === "startMany") {
+        startMany(message.items).then(() => sendResponse({ success: true }));
+        return true;
+    }
+
     if (message.type === "cancelDownload") {
         cancelDownload(message.id).then(() => sendResponse({ success: true }));
         return true;
@@ -81,13 +86,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 const OFFSCREEN_URL = "offscreen/offscreen.html";
 const DEFAULT_CONNECTIONS = 6;
-const ACTIVE_STATES = new Set(["starting", "downloading", "saving"]);
+const DEFAULT_MAX_PARALLEL = 2;
+// RUNNING: using the network right now. ACTIVE: not finished (running or waiting in the queue).
+const RUNNING_STATES = new Set(["starting", "downloading", "saving"]);
+const ACTIVE_STATES = new Set(["queued", ...RUNNING_STATES]);
 // id -> { id, url, filename, title, state, mode, loaded, total, speed, chunks, error, chromeId }
 // mode: "parallel" (offscreen pieces) or "single" (plain Chrome download fallback)
 const downloads = {};
 let creatingOffscreen = null;
 
 const ready = restoreDownloads().then(updateProgressBadge);
+ready.then(() => pumpQueue());
+
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.maxParallel) pumpQueue();
+});
 
 async function offscreenExists() {
     const contexts = await chrome.runtime.getContexts({
@@ -154,22 +167,27 @@ function updateDownload(id, patch) {
     const d = downloads[id];
     if (!d) return;
     const stateChanged = patch.state && patch.state !== d.state;
+    const freedSlot = stateChanged && RUNNING_STATES.has(d.state) && !RUNNING_STATES.has(patch.state);
     Object.assign(d, patch);
     broadcastDownload(id);
     persistDownloads(stateChanged);
     updateProgressBadge();
+    if (freedSlot) pumpQueue(); // a download finished, failed or was cancelled: start the next one
 }
 
 // Overall progress on the extension icon, visible from any tab.
 // (Drive tabs show their own captured-video count instead.)
 let lastBadge = null;
 function updateProgressBadge() {
-    const active = Object.values(downloads).filter(d => ACTIVE_STATES.has(d.state));
+    const all = Object.values(downloads);
+    const running = all.filter(d => RUNNING_STATES.has(d.state));
     let text = "";
-    if (active.length > 0) {
-        const total = active.reduce((sum, d) => sum + (d.total || 0), 0);
-        const loaded = active.reduce((sum, d) => sum + (d.loaded || 0), 0);
+    if (running.length > 0) {
+        const total = running.reduce((sum, d) => sum + (d.total || 0), 0);
+        const loaded = running.reduce((sum, d) => sum + (d.loaded || 0), 0);
         text = total > 0 ? `${Math.floor((loaded / total) * 100)}%` : "…";
+    } else if (all.some(d => d.state === "queued")) {
+        text = "…";
     }
     if (text === lastBadge) return;
     lastBadge = text;
@@ -198,6 +216,12 @@ async function closeOffscreenIfIdle() {
     try { await chrome.offscreen.closeDocument(); } catch (e) {}
 }
 
+// ── Queue ──
+// Every download joins the queue first. pumpQueue() starts the oldest waiting
+// ones until "Downloads at once" are running; when one ends, the next starts.
+
+let queueSeq = 0;
+
 async function startDownload(message) {
     await ready;
     const id = message.id;
@@ -210,22 +234,48 @@ async function startDownload(message) {
     const title = message.title || previous?.title || filename;
     if (!url || !filename) return;
 
-    const { connections } = await chrome.storage.local.get(["connections"]);
     downloads[id] = {
         id, url, filename, title,
-        state: "starting", mode: "parallel",
+        state: "queued", mode: "parallel", queuedAt: Date.now() + (queueSeq++) / 1000,
         loaded: 0, total: 0, speed: 0, chunks: "", error: null, chromeId: null
     };
     broadcastDownload(id);
     persistDownloads(true);
     updateProgressBadge();
+    await pumpQueue();
+}
+
+async function startMany(items) {
+    for (const item of items || []) await startDownload(item);
+}
+
+async function pumpQueue() {
+    await ready;
+    const { maxParallel } = await chrome.storage.local.get(["maxParallel"]);
+    const limit = Number(maxParallel) || DEFAULT_MAX_PARALLEL;
+
+    // Everything below runs without awaiting, so two pumps can't start the same download.
+    const all = Object.values(downloads);
+    let running = all.filter(d => RUNNING_STATES.has(d.state)).length;
+    const waiting = all.filter(d => d.state === "queued").sort((a, b) => a.queuedAt - b.queuedAt);
+    for (const d of waiting) {
+        if (running >= limit) break;
+        running++;
+        launchDownload(d.id);
+    }
+}
+
+async function launchDownload(id) {
+    updateDownload(id, { state: "starting" }); // synchronous: claims the slot
+    const d = downloads[id];
+    const { connections } = await chrome.storage.local.get(["connections"]);
 
     try {
         await ensureOffscreen();
         await chrome.runtime.sendMessage({
             target: "offscreen",
             type: "start",
-            id, url, filename, title,
+            id, url: d.url, filename: d.filename, title: d.title,
             connections: Number(connections) || DEFAULT_CONNECTIONS
         });
     } catch (e) {
@@ -238,6 +288,10 @@ async function cancelDownload(id) {
     await ready;
     const d = downloads[id];
     if (!d) return;
+    if (d.state === "queued") {
+        updateDownload(id, { state: "cancelled" });
+        return;
+    }
     if (d.state === "saving" && d.chromeId !== null) {
         chrome.downloads.cancel(d.chromeId);
         return;

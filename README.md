@@ -6,6 +6,7 @@ Floopy is a clean, neobrutalist Google Chrome extension designed to download vie
 - **Stream Interception:** Automatically attaches the Chrome Debugger to active Google Drive tabs when enabled.
 - **Neobrutalist UI:** Thick black outlines, hard offset shadows and flat floppy-disk colors. Downloads show as a sector map that fills in piece by piece.
 - **Fast Downloading:** Videos download in parallel 8 MB pieces over several connections (1–16, set in the popup), with a live progress bar, speed and cancel. If the server doesn't allow this, the extension falls back to a normal Chrome download.
+- **Multiple Downloads:** Download several videos with one click (**Download all**). Extra videos wait in a queue and start automatically; choose how many run at once (1–4) in the popup.
 - **Clean Structure:** No bloated frameworks, built entirely on vanilla JS and CSS.
 
 ## 🛠️ Installation

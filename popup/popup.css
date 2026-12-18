@@ -286,19 +286,53 @@ input:focus-visible ~ .toggle-track { outline: 3px solid var(--ink); outline-off
 .list-actions { display: flex; justify-content: flex-end; }
 .clear-btn { margin-top: 10px; font-size: 12px; }
 
+/* ── List header: summary + Download all ── */
+.list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  min-height: 30px;
+}
+.summary { font-size: 12px; font-weight: 700; }
+
+.text-btn {
+  flex-shrink: 0;
+  padding: 5px 12px;
+  border: var(--line);
+  border-radius: 8px;
+  background: var(--label);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.08s, box-shadow 0.08s;
+}
+.text-btn:hover { background: #ffe27a; }
+.text-btn:active { transform: translate(2px, 2px); box-shadow: 0 0 0 var(--ink); }
+
 /* ── Settings ── */
 .settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+.setting {
   border: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-top: 14px;
 }
 .settings-label {
   float: left;
   font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
 }
 .segmented {
   display: flex;
@@ -312,8 +346,8 @@ input:focus-visible ~ .toggle-track { outline: 3px solid var(--ink); outline-off
 .segmented input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .segmented span {
   display: block;
-  min-width: 25px;
-  padding: 3px 5px;
+  min-width: 24px;
+  padding: 3px 4px;
   text-align: center;
   font-size: 12px;
   font-weight: 700;
