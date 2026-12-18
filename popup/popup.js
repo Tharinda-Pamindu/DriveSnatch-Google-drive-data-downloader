@@ -69,6 +69,21 @@ document.addEventListener("DOMContentLoaded", () => {
         return `${Math.floor(m / 60)}h ${m % 60}m left`;
     }
 
+    // Keep the video's original Drive name; only drop what Windows/Chrome won't
+    // accept in a file name. The stream is always MP4, so the extension is .mp4.
+    function toFileName(title) {
+        let name = String(title || "")
+            .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, " ")      // characters not allowed in file names
+            .replace(/\.(mp4|m4v|mov|mkv|avi|webm|wmv|flv|3gp|mpe?g)$/i, "") // existing video extension
+            .replace(/\s+/g, " ")
+            .trim()
+            .replace(/^[.\s~]+|[.\s]+$/g, "");                    // leading/trailing dots and spaces
+
+        if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(name)) name = `${name}_`; // reserved on Windows
+        if (name.length > 180) name = name.slice(0, 180).trim();
+        return `${name || "video"}.mp4`;
+    }
+
     // ── Video items ───────────────────────────────────────────────────────
 
     function setButton(btn, mode, title) {
@@ -114,12 +129,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 chrome.runtime.sendMessage({ type: "cancelDownload", id: elemId });
                 return;
             }
-            const safeName = req.videoTitle.replace(/[^a-z0-9]/gi, '_').toLowerCase();
             chrome.runtime.sendMessage({
                 type: "startDownload",
                 id: elemId,
                 url: req.lastItagUrl,
-                filename: `${safeName}.mp4`
+                filename: toFileName(req.videoTitle)
             });
         });
 

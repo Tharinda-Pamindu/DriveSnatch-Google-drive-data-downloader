@@ -150,12 +150,27 @@ function cancelDownload(id) {
     chrome.runtime.sendMessage({ target: "offscreen", type: "cancel", id }).catch(() => {});
 }
 
+// Save with the original name; if Chrome rejects that name, retry with a plain ASCII one.
+function saveFile(url, filename, callback) {
+    chrome.downloads.download({ url, filename }, (chromeId) => {
+        const err = chrome.runtime.lastError;
+        if (err && /filename/i.test(err.message)) {
+            const plain = filename.replace(/\.mp4$/i, "").replace(/[^\w\- ()]+/g, " ").replace(/\s+/g, " ").trim();
+            chrome.downloads.download({ url, filename: `${plain || "video"}.mp4` }, (retryId) => {
+                callback(retryId, chrome.runtime.lastError);
+            });
+            return;
+        }
+        callback(chromeId, err);
+    });
+}
+
 function fallbackDownload(id) {
     const d = downloads[id];
     updateDownload(id, { state: "saving", mode: "single", chunks: "", speed: 0 });
-    chrome.downloads.download({ url: d.url, filename: d.filename }, (chromeId) => {
-        if (chrome.runtime.lastError || chromeId === undefined) {
-            updateDownload(id, { state: "error", error: chrome.runtime.lastError?.message || "Download failed" });
+    saveFile(d.url, d.filename, (chromeId, err) => {
+        if (err || chromeId === undefined) {
+            updateDownload(id, { state: "error", error: err?.message || "Download failed" });
         } else {
             d.chromeId = chromeId;
         }
@@ -181,9 +196,9 @@ function handleOffscreenProgress(msg) {
                 state: "saving", loaded: msg.total, total: msg.total,
                 speed: 0, chunks: d.chunks.replace(/[01]/g, "2")
             });
-            chrome.downloads.download({ url: msg.blobUrl, filename: d.filename }, (chromeId) => {
-                if (chrome.runtime.lastError || chromeId === undefined) {
-                    updateDownload(id, { state: "error", error: chrome.runtime.lastError?.message || "Save failed" });
+            saveFile(msg.blobUrl, d.filename, (chromeId, err) => {
+                if (err || chromeId === undefined) {
+                    updateDownload(id, { state: "error", error: err?.message || "Save failed" });
                     revokeBlob(id);
                 } else {
                     d.chromeId = chromeId;
